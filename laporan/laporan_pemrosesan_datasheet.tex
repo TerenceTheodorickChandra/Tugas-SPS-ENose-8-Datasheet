@@ -1,0 +1,991 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[bahasa]{babel}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\geometry{margin=2.5cm}
+\graphicspath{{gambar/}{./}}
+\captionsetup{font=small,labelfont=bf}
+\renewcommand{\figurename}{Gambar}
+\renewcommand{\tablename}{Tabel}
+\renewcommand{\lstlistingname}{Kode}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\footnotesize, numbers=left, numberstyle=\tiny\color{gray},
+  keywordstyle=\color{blue!70!black}\bfseries, commentstyle=\color{green!45!black}\itshape,
+  stringstyle=\color{red!60!black}, breaklines=true, frame=single, rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5}, showstringspaces=false, columns=fullflexible
+}
+
+\lstdefinelanguage{Rust}{
+  keywords={as,break,const,continue,crate,else,enum,extern,false,fn,for,if,impl,in,let,loop,match,mod,move,mut,pub,ref,return,self,Self,static,struct,super,trait,true,type,unsafe,use,where,while},
+  keywords=[2]{f64,usize,i32,u8,bool,Vec,String,Option,Some,None},
+  sensitive=true, comment=[l]{//}, morecomment=[s]{/*}{*/}, morestring=[b]"}
+
+\begin{document}
+
+% ======================================================================= SAMPUL
+\begin{titlepage}
+\centering
+{\Large\bfseries LAPORAN PENGOLAHAN SINYAL (SPS)\par}
+\vspace{1.5cm}
+{\LARGE\bfseries Pemrosesan Delapan Datasheet\\[2pt] Electronic Nose: Konvolusi, DFT, Filter Digital,\\[2pt]
+Ekstraksi Fitur, dan Klasifikasi Berbasis Python\par}
+\vfill
+{\large Disusun oleh:\par}
+\vspace{0.4cm}
+{\large\bfseries Terence Theodorick Chandra\par}
+{\large NRP 2042251058\par}
+\vfill
+{\large Program Studi D4 Teknologi Rekayasa Instrumentasi\\
+Departemen Teknik Instrumentasi, Fakultas Vokasi\\
+Institut Teknologi Sepuluh Nopember\\
+Surabaya\\
+2026\par}
+\end{titlepage}
+
+% ======================================================================= ABSTRAK
+\section*{Abstrak}
+Laporan ini membahas pemrosesan delapan datasheet sensor gas (\textit{electronic nose}, e-nose)
+menggunakan dasbor \textit{E-Nose Signal Processing} berbasis Python dan Streamlit, dengan inti pemrosesan yang juga ditulis ulang dalam Rust dan C. Datasheet yang
+diolah meliputi pemalsuan daging babi, dua belas potongan daging sapi, bahan kimia kalibrasi,
+bahan peledak campuran, campuran gas NH$_3$/H$_2$, modulasi termal bertingkat (\textit{staircase}),
+pengenalan uap multi-tugas (SNN), serta kualitas buah dan sayur. Setiap datasheet diseragamkan
+menjadi kumpulan rekaman multikanal, lalu diolah dengan rantai Hampel dan Butterworth orde-2
+fasa nol ($f_c=f_s/10$). Sebanyak 1\,036\,261 titik spike diganti dari 25,99 juta titik data. Median
+rasio \textit{roughness} berkisar antara 0,17 (daging sapi) dan 0,75 (NH$_3$/H$_2$). Dari setiap
+rekaman diambil enam fitur per sensor untuk PCA dan klasifikasi. Akurasi tertinggi dicapai
+LDA pada bahan kimia kalibrasi (93,8\%) dan daging babi (91,4\%). Dataset NH$_3$/H$_2$ tidak dapat
+diklasifikasi per komposisi, tetapi konsentrasinya dapat diperkirakan dengan regresi PLS
+($R^2=0{,}58$--$0{,}64$).
+
+\tableofcontents
+\newpage
+
+% ======================================================================= 1
+\section{Pendahuluan}
+\subsection{Latar belakang}
+Sensor gas semikonduktor oksida logam (MOS/MOX) seperti seri MQ dan TGS, maupun larik sensor
+polimer, menghasilkan sinyal yang bercampur dengan derau listrik, fluktuasi suhu dan
+kelembapan, drift jangka panjang, serta lonjakan sesaat (\textit{spike}). Jika sinyal mentah
+langsung dipakai, derau tersebut menggeser fitur seperti puncak respons, luas area, dan
+kemiringan, sehingga model klasifikasi dapat mempelajari artefak alih-alih pola gas.
+
+Delapan datasheet publik yang dipakai juga memiliki format berbeda-beda: CSV per rekaman,
+Excel multi-lembar, teks berspasi, dan HDF5. Karena itu diperlukan satu alur pemrosesan yang
+menyeragamkan data, membersihkan sinyal, lalu menilai seberapa baik kelas dapat dipisahkan.
+
+\subsection{Tujuan}
+\begin{enumerate}
+  \item Menyeragamkan delapan datasheet e-nose menjadi format rekaman multikanal yang sama.
+  \item Menerapkan konvolusi, DFT/PSD/STFT, dan filter digital pada sinyal sensor.
+  \item Mengukur efek filter melalui jumlah spike dan rasio \textit{roughness}.
+  \item Mengekstraksi fitur dan menguji keterpisahan kelas dengan PCA, silhouette, $k$-NN, LDA,
+        serta regresi PLS bila tersedia label konsentrasi.
+\end{enumerate}
+
+\subsection{Ruang lingkup data}
+Tabel~\ref{tab:data} merangkum delapan datasheet setelah dimuat oleh \texttt{loaders.py}.
+
+\begin{table}[H]
+\centering
+\caption{Datasheet yang diproses.}
+\label{tab:data}
+\small
+\begin{tabularx}{\textwidth}{clrrrrl}
+\toprule
+No & Dataset & Rekaman & Kelas & Sensor & Sampel/rek. & $f_s$ (Hz)\\
+\midrule
+1 & Pemalsuan daging babi       & 420 & 7  & 8 MQ       & 60--120    & 0,5\\
+2 & Potongan daging sapi (12)   & 444 & 4  & 11 MQ      & 29--120    & 1/60\\
+3 & Bahan kimia kalibrasi       & 419 & 14 & 39 polimer & 1451--1468 & 1\\
+4 & Bahan peledak campuran      & 420 & 2  & 7 MOX      & 300        & 1\\
+5 & Campuran gas NH$_3$/H$_2$   & 175 & 35 & 10         & 300        & 1\\
+6 & Staircase thermal OB        & 99  & 11 & 1          & 450        & 1\\
+7 & Multi-Task SNN vapor        & 8   & 8  & 7          & 3800       & 1\\
+8 & Buah \& sayur (MOS)         & 144 & 25 & 2 (+1)     & 8--146     & 1/60\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ======================================================================= 2
+\section{Dasar Teori}
+\subsection{Model sinyal}
+Sinyal terukur dimodelkan sebagai
+\begin{equation}
+x[n] = s[n] + w[n] + p[n] + d[n],
+\end{equation}
+dengan $s[n]$ respons sensor sebenarnya, $w[n]$ derau acak berpita lebar, $p[n]$ spike
+yang jarang tetapi besar, dan $d[n]$ drift yang lambat. Spike dihapus dengan filter nonlinear
+berbasis median, derau dengan filter lolos-rendah, dan drift dengan detrend linear.
+
+\subsection{Konvolusi dan dekonvolusi}
+Penghalusan linear adalah konvolusi $y[n]=\sum_k x[k]\,h[n-k]$ dengan kernel \textit{moving
+average}, Gaussian, atau eksponensial. Turunan diperkirakan dengan kernel beda pusat
+$h=[1,0,-1]\,f_s/2$. Respons sensor dimodelkan sebagai sistem orde-1
+$h[n]=\tfrac{1}{\tau}e^{-n/\tau}$, dan masukan gas diperkirakan dengan dekonvolusi Wiener
+\begin{equation}
+\hat C(f)=\frac{Y(f)\,H^*(f)}{|H(f)|^2+\lambda}.
+\end{equation}
+
+\subsection{DFT, PSD, dan STFT}
+Spektrum dihitung dengan FFT berjendela (boxcar, Hann, Hamming, Blackman) dan
+\textit{zero padding}. Resolusi frekuensi adalah $\Delta f=f_s/N$ dan frekuensi Nyquist $f_s/2$.
+PSD diestimasi dengan periodogram dan metode Welch. Perubahan spektrum terhadap waktu
+ditampilkan dengan STFT (spektrogram).
+
+\subsection{Filter Hampel}
+Untuk setiap sampel diambil jendela $W_n=\{x[n-k],\dots,x[n+k]\}$, lalu dihitung
+\begin{equation}
+m_n=\operatorname{median}(W_n),\qquad \sigma_n=1{,}4826\cdot\operatorname{median}\bigl(|W_n-m_n|\bigr).
+\end{equation}
+Sampel dianggap spike jika $|x[n]-m_n|>t\,\sigma_n$ dan diganti dengan $m_n$. Dasbor memakai
+$k=3$ dan $t=3$.
+
+\subsection{Filter Butterworth fasa nol}
+Filter IIR Butterworth orde-$N$ memiliki respons magnitudo
+\begin{equation}
+|H(j\omega)|^2=\frac{1}{1+(\omega/\omega_c)^{2N}}.
+\end{equation}
+Dengan \texttt{filtfilt}, sinyal difilter maju lalu mundur sehingga fasa total nol, tidak ada
+delay, dan orde efektif menjadi $2N$. Pilihan lain di dasbor adalah FIR jendela Hamming,
+\textit{moving average}, dan median.
+
+\subsection{Metrik evaluasi}
+Karena sinyal bersih tidak diketahui, dipakai rasio \textit{roughness}
+\begin{equation}
+\rho=\frac{\operatorname{std}(\Delta y)}{\operatorname{std}(\Delta x)},
+\end{equation}
+dengan $\Delta$ beda-sampel. Nilai $\rho$ mendekati 0 berarti sinyal jauh lebih halus, $\rho=1$
+berarti tidak berubah. Nilai kecil belum tentu baik karena bisa berarti sinyal terlalu
+dihaluskan, sehingga $\rho$ selalu dibaca bersama grafik.
+
+\subsection{Ekstraksi fitur dan klasifikasi}
+Dengan baseline $b$ (rata-rata 10\% sampel awal), setiap sensor menghasilkan enam fitur:
+\[
+x_{\max},\quad \Delta R=x_{\max}-b,\quad \frac{x_{\max}-b}{|b|},\quad
+\int (x-b)\,dt,\quad \max\frac{dx}{dt},\quad \bar x .
+\]
+Fitur distandardisasi lalu diproyeksikan dengan PCA. Keterpisahan kelas diukur dengan koefisien
+silhouette dan akurasi klasifikasi $k$-NN ($k=5$) serta LDA.
+
+% ======================================================================= 3
+\section{Metodologi}
+\subsection{Alur pemrosesan}
+\begin{enumerate}
+  \item \textbf{Pemuatan.} Setiap loader membaca format asli dan menghasilkan daftar rekaman
+        \texttt{\{name, label, df, meta\}}, frekuensi sampling, dan kanal lingkungan.
+  \item \textbf{Segmentasi.} Data kontinu dipotong menjadi rekaman independen (per sesi TVC,
+        per file, per sampel, atau per segmen 300 sampel) sehingga filter tidak melintasi batas
+        kondisi eksperimen.
+  \item \textbf{Hampel} ($k=3$, $t=3$) untuk menghapus spike.
+  \item \textbf{Butterworth} orde-2 \texttt{filtfilt} dengan $f_c=f_s/10$.
+  \item \textbf{Detrend} linear opsional, dengan baseline dipertahankan.
+  \item \textbf{Ekstraksi fitur, PCA, dan klasifikasi} dengan validasi silang
+        \textit{stratified} hingga 5-fold.
+  \item \textbf{Ekspor} CSV per rekaman atau ZIP seluruh dataset beserta \texttt{parameter.txt}.
+\end{enumerate}
+
+\subsection{Arsitektur perangkat lunak}
+\begin{itemize}
+  \item \texttt{loaders.py}: delapan loader datasheet ditambah loader datasheet unggahan
+        pengguna (\texttt{datasets/custom/}, dikonfigurasi lewat \texttt{meta.json}).
+  \item \texttt{app.py}: dasbor Streamlit dengan menu Ringkasan, Sinyal Mentah, Konvolusi,
+        DFT/PSD/STFT, Filter Digital, Fitur--PCA--Klasifikasi, dan Kelola Datasheet.
+  \item \texttt{compare.py}: halaman Sebelum vs Sesudah yang membandingkan metrik kualitas
+        (SNR, std derau, jumlah spike, daya HF) sinyal mentah dan terolah.
+  \item \texttt{manage.py} dan \texttt{ui.py}: pengelolaan datasheet tambahan dan tampilan.
+\end{itemize}
+
+\subsection{Implementasi Rust dan C}
+Inti pemrosesan (Hampel $k=3$, $t=3$; Butterworth orde-2 $f_c=f_s/10$ dengan \texttt{filtfilt};
+enam fitur; rasio roughness) juga ditulis ulang dalam Rust (crate \texttt{sps\_rust}) dan C
+(\texttt{sps\_c}) tanpa dependensi eksternal. Keduanya menyediakan CLI yang sama:
+\begin{lstlisting}[language=bash,numbers=none]
+sps_enose <masukan.csv> <fs> <keluaran.csv>
+\end{lstlisting}
+Koefisien Butterworth dihitung dalam bentuk tertutup dari transformasi bilinear dengan
+\textit{prewarping}, $K=\tan(\pi f_c/f_s)$:
+\begin{equation}
+b=\frac{K^2}{1+\sqrt2K+K^2}[1,2,1],\qquad
+a=\Bigl[1,\ \frac{2(K^2-1)}{1+\sqrt2K+K^2},\ \frac{1-\sqrt2K+K^2}{1+\sqrt2K+K^2}\Bigr].
+\end{equation}
+\texttt{filtfilt} meniru SciPy: perpanjangan ganjil sepanjang 9 sampel di kedua ujung, keadaan
+awal \textit{steady-state} (\texttt{lfilter\_zi}), filter maju, dibalik, filter lagi, lalu dipotong.
+Crate Rust dilengkapi tiga unit test (penghapusan spike, penguatan DC $=1$, dan sinyal konstan
+tidak berubah), semuanya lulus.
+
+\begin{table}[H]
+\centering
+\caption{Verifikasi silang Rust terhadap Python/SciPy pada rekaman terpanjang tiap dataset.
+Selisih relatif $=\max|y_{\text{Rust}}-y_{\text{Py}}|/(|y_{\text{Py}}|+1)$.}
+\label{tab:verif}
+\small
+\begin{tabular}{llrrc}
+\toprule
+Dataset & Rekaman & Kanal$\times$sampel & Selisih sinyal & Spike sama\\
+\midrule
+Daging babi     & S010\_1            & $8\times120$   & $2{,}3\times10^{-13}$ & ya\\
+Daging sapi     & Inside-Outside\_36 & $11\times120$  & $4{,}2\times10^{-13}$ & ya\\
+Kimia kalibrasi & yichun-30ppm-2     & $39\times1468$ & $4{,}9\times10^{-13}$ & ya\\
+Bahan peledak   & sampel\_001        & $7\times300$   & $4{,}7\times10^{-13}$ & ya\\
+NH$_3$/H$_2$    & A75\_B0 seg1       & $10\times300$  & $2{,}5\times10^{-13}$ & ya\\
+Staircase OB    & sampel\_01         & $1\times450$   & $4{,}5\times10^{-14}$ & ya\\
+Multi-Task SNN  & IDA1               & $7\times3800$  & $4{,}9\times10^{-13}$ & ya\\
+Buah \& sayur   & orange4\_Ripe      & $3\times146$   & $4{,}4\times10^{-14}$ & ya\\
+\bottomrule
+\end{tabular}
+\end{table}
+Keenam fitur juga cocok hingga presisi cetak 6 desimal (selisih relatif $<5\times10^{-7}$).
+Implementasi C memakai algoritma dan urutan operasi yang sama dengan versi Rust; dikompilasi dengan
+\texttt{gcc -O2 -o sps\_enose sps\_enose.c main.c -lm}.
+
+\subsection{Penyeragaman per datasheet}
+\begin{table}[H]
+\centering
+\caption{Segmentasi dan label per dataset.}
+\small
+\begin{tabularx}{\textwidth}{lXX}
+\toprule
+Dataset & Segmentasi & Label / metadata\\
+\midrule
+Daging babi    & satu file CSV = satu rekaman & S000--S100 (\% babi)\\
+Daging sapi    & tiap lembar Excel dipecah per sesi TVC & kelas kesegaran 1--4, TVC\\
+Kimia kalibrasi& satu file TXT, kolom 13 s.d.\ $n-5$ & nama bahan, batch, ppm\\
+Bahan peledak  & satu sampel HDF5 ($7\times300$) & biner\\
+NH$_3$/H$_2$   & blok komposisi dipotong 300 sampel & Gas A, Gas B (ppm)\\
+Staircase OB   & satu baris Excel (450 titik) & kelas 1--11\\
+Multi-Task SNN & satu larik IDA (7 kolom) & tanpa label kelas\\
+Buah \& sayur  & digabung per ID sampel dan label, $\geq 8$ bacaan & item--kondisi\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ======================================================================= 4
+\section{Hasil}
+\subsection{Ringkasan}
+Tabel~\ref{tab:filter} merangkum efek rantai Hampel + Butterworth pada semua rekaman dan
+sensor, sedangkan Tabel~\ref{tab:klas} merangkum hasil fitur dan klasifikasi.
+
+\begin{table}[H]
+\centering
+\caption{Ringkasan hasil filter. $\rho$ adalah median rasio roughness per rekaman$\times$sensor.}
+\label{tab:filter}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Dataset & Titik data & Spike diganti & Spike (\%) & $\rho$ median & $\rho$ IQR\\
+\midrule
+Daging babi     & 259\,200    & 1\,049      & 0,40 & 0,260 & 0,19--0,36\\
+Daging sapi     & 293\,040    & 8\,479      & 2,89 & 0,174 & 0,13--0,24\\
+Kimia kalibrasi & 23\,764\,026& 1\,020\,076 & 4,29 & 0,488 & 0,26--0,73\\
+Bahan peledak   & 882\,000    & 411         & 0,05 & 0,504 & 0,29--0,72\\
+NH$_3$/H$_2$    & 525\,000    & 201         & 0,04 & 0,745 & 0,41--0,98\\
+Staircase OB    & 44\,550     & 194         & 0,44 & 0,580 & 0,53--0,62\\
+Multi-Task SNN  & 212\,800    & 5\,763      & 2,71 & 0,635 & 0,52--0,66\\
+Buah \& sayur   & 11\,018     & 88          & 0,80 & 0,331 & 0,22--0,60\\
+\midrule
+Total           & 25\,991\,634& 1\,036\,261 &      &       & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Ringkasan fitur dan klasifikasi (fitur dari sinyal mentah). SNR adalah median SNR kanal
+pertama; sensor dominan adalah sensor dengan rata-rata respons relatif terbesar.}
+\label{tab:klas}
+\small
+\begin{tabular}{lrrlrrr}
+\toprule
+Dataset & SNR (dB) & PC1+PC2 (\%) & Sensor dominan & $k$-NN (\%) & LDA (\%) & Silhouette\\
+\midrule
+Daging babi      & 25,7 & 34,3 & MQ137   & 87,6 & 91,4 & 0,105\\
+Daging sapi      & 14,3 & 34,8 & MQ5     & 77,0 & 81,3 & 0,025\\
+Kimia kalibrasi  & 41,9 & 49,2 & S8      & 85,0 & 93,8 & $-0{,}019$\\
+Bahan peledak    & 20,8 & 46,4 & MOX1    & 61,2 & 55,5 & $-0{,}007$\\
+NH$_3$/H$_2$     & 46,6 & 72,8 & F8      & 0,6  & 39,4 & $-0{,}332$\\
+Staircase OB     & 27,5 & 82,6 & respon  & 61,6 & 78,8 & 0,046\\
+Multi-Task SNN   & 49,0 & 77,1 & Sensor3 & ---  & ---  & ---\\
+Buah \& sayur    & 22,2 & 82,2 & MQ135   & 50,0 & 61,1 & $-0{,}064$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{akurasi.png}
+\caption{Akurasi klasifikasi $k$-NN dan LDA per dataset (validasi silang).}
+\end{figure}
+
+\subsection{Dataset 1 -- Pemalsuan daging babi}
+Terdapat 420 file untuk tujuh kadar babi (S000--S100) dengan 8 sensor MQ ditambah suhu dan
+kelembapan. Sebagian file berisi 120 baris, bukan 60. Rantai filter mengganti 1\,049 spike
+(0,40\%) dengan median $\rho=0{,}26$. MQ137 (sensor amonia) memberi respons relatif terbesar.
+Akurasi $k$-NN 87,6\% dan LDA 91,4\%. S010 dikenali 100\%, sedangkan S050 paling sulit (67\%)
+karena berada di tengah dan tertukar dengan kadar di sebelahnya. Pada PCA (Gambar~\ref{fig:porkpca}),
+S090 dan S010 terpisah jelas, sementara S025--S100 bertumpuk. Regresi PLS terhadap persentase
+babi memberi $R^2=0{,}738$ dengan RMSE 18,8 poin persen.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{pork_sinyal.png}
+\caption{Daging babi, rekaman S050\_1: empat sensor, asli (abu-abu) dan terfilter (biru). Lingkaran
+merah menandai spike yang diganti.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{pork_pca.png}
+\caption{Daging babi: PCA fitur 420 rekaman, warna menunjukkan kadar babi.}
+\label{fig:porkpca}
+\end{figure}
+
+\subsection{Dataset 2 -- Dua belas potongan daging sapi}
+Setiap lembar berisi pengukuran 11 sensor MQ per menit beserta TVC dan label kesegaran, dipecah
+menjadi 444 sesi. SNR paling rendah (14,3~dB) dan proporsi spike tinggi (2,89\%). Filter
+menghaluskan paling kuat di antara semua dataset ($\rho=0{,}17$), tetapi tren degradasi tetap
+terlihat, misalnya penurunan tajam MQ2 di menit ke-17 (Gambar~\ref{fig:beef}). Akurasi $k$-NN
+77,0\% dan LDA 81,3\%. Kelas 4 (busuk) dikenali 98\%, sedangkan kelas 3 hanya 19\% karena
+perubahan kesegaran terjadi bertahap. Regresi PLS terhadap TVC memberi $R^2=0{,}778$ (RMSE 0,53).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{beef_sinyal.png}
+\caption{Daging sapi, sesi Inside-Outside\_36: empat dari 11 sensor, asli dan terfilter.}
+\label{fig:beef}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{beef_pca.png}
+\caption{Daging sapi: PCA fitur 444 sesi per kelas kesegaran.}
+\end{figure}
+
+\subsection{Dataset 3 -- Bahan kimia kalibrasi}
+Dataset berisi 419 file teks (folder \texttt{jiaozhdf} dan \texttt{jiaozhun}) untuk 14 bahan kimia,
+39 sensor polimer, dan 2 batch (Desember 2021 dan April 2022). Ini dataset terbesar
+(23,8 juta titik) dan proporsi spike tertinggi (4,29\%). Sebagian spike adalah nilai sentinel
+negatif yang tampaknya kode kesalahan sensor. Variasi $\rho$ antar-sensor lebar (IQR 0,26--0,73).
+LDA memberi akurasi tertinggi di antara semua dataset (93,8\%); $k$-NN 85,0\%. Aseton
+(\textit{bingtong}) dikenali 97\%, isopropanol (\textit{yibingcun}) paling sulit (73\%). Regresi
+konsentrasi lemah ($R^2=0{,}420$, RMSE 22,4~ppm) karena satu model mencampur semua bahan
+dengan rentang ppm berbeda. Dataset ini juga dipakai dasbor untuk analisis drift antar-batch.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{calib_sinyal.png}
+\caption{Kimia kalibrasi, rekaman \texttt{20220112-yichun-30ppm-2}: empat sensor, asli dan terfilter.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{calib_pca.png}
+\caption{Kimia kalibrasi: PCA fitur 419 rekaman per bahan kimia.}
+\end{figure}
+
+\subsection{Dataset 4 -- Bahan peledak campuran}
+Data HDF5 berukuran $420\times7\times300$ dengan label biner. Spike sangat jarang (411 titik,
+0,05\%) dan median $\rho=0{,}50$. Akurasi hanya 61,2\% ($k$-NN) dan 55,5\% (LDA), sedikit di atas
+tebakan acak 50\%. Kelas \textit{No\_explosives} hanya dikenali 45\%. Pada PCA kedua kelas
+bertumpuk, sehingga fitur amplitudo statis kurang cocok untuk dataset ini.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{explo_sinyal.png}
+\caption{Bahan peledak, sampel\_001: empat kanal MOX, asli dan terfilter.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{explo_pca.png}
+\caption{Bahan peledak: PCA fitur 420 sampel.}
+\end{figure}
+
+\subsection{Dataset 5 -- Campuran gas NH$_3$/H$_2$}
+Data terdiri atas 35 kombinasi Gas A dan Gas B dengan 10 fitur yang sudah ternormalisasi,
+dipotong menjadi 175 segmen. Sinyal sudah halus (SNR 46,6~dB), sehingga hanya 201 spike yang
+ditemukan dan filter bekerja ringan ($\rho=0{,}75$). Walau PC1+PC2 menjelaskan 72,8\% varians,
+klasifikasi 35 kelas gagal ($k$-NN 0,6\%, LDA 39,4\%) karena tiap kelas hanya punya 5 segmen
+dan komposisi bertetangga sangat mirip. Regresi lebih tepat: PLS memberi $R^2=0{,}582$ untuk
+Gas~A dan $R^2=0{,}640$ untuk Gas~B (RMSE sekitar 60~ppm).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{nh3h2_sinyal.png}
+\caption{NH$_3$/H$_2$, segmen A75\_B0 ke-1: empat fitur, asli dan terfilter.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{nh3h2_pca.png}
+\caption{NH$_3$/H$_2$: PCA fitur 175 segmen per komposisi.}
+\end{figure}
+
+\subsection{Dataset 6 -- Staircase thermal OB}
+Setiap sampel adalah satu kanal 450 titik hasil modulasi suhu pemanas bertingkat, 99 sampel,
+11 kelas. Filter mengganti 194 titik dengan $\rho=0{,}58$. LDA 78,8\% jauh di atas $k$-NN 61,6\%.
+Kelas 9 dikenali 89\%, sedangkan kelas 11 tidak dikenali sama sekali. Penting dicatat bahwa
+filter lolos-rendah menghaluskan tangga termal yang justru informatif: akurasi $k$-NN turun
+dari 61,6\% (mentah) menjadi 47,5\% setelah Butterworth (Tabel~\ref{tab:banding}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\textwidth]{ob_sinyal.png}
+\caption{Staircase OB, sampel\_01: respons asli dan terfilter.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{ob_pca.png}
+\caption{Staircase OB: PCA fitur 99 sampel per kelas.}
+\end{figure}
+
+\subsection{Dataset 7 -- Multi-Task SNN (pengenalan uap)}
+Dataset terdiri atas 8 larik IDA $\times$ 7 sensor dengan 3800 baris per larik dan tanpa label kelas
+atau penanda batas paparan. SNR paling tinggi (49,0~dB), tetapi proporsi spike cukup besar
+(2,71\%) karena transien paparan yang cepat juga terdeteksi oleh Hampel. Median $\rho=0{,}64$ dan
+pola puncak paparan tetap terjaga (Gambar~\ref{fig:snn}). Karena tiap larik hanya satu rekaman,
+dataset ini hanya dianalisis secara spektral dan PCA (PC1+PC2 = 77,1\%); klasifikasi tidak
+dapat divalidasi.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{snn_sinyal.png}
+\caption{Multi-Task SNN, IDA1: empat sensor, asli dan terfilter.}
+\label{fig:snn}
+\end{figure}
+
+\subsection{Dataset 8 -- Buah dan sayur (MOS)}
+Dataset berisi 144 rekaman untuk 25 kombinasi item--kondisi (misalnya \textit{Ripe}/\textit{Rotten}).
+Hanya MQ135 dan TGS2602 yang tersedia di semua item, sehingga analisis lintas-item dibatasi pada
+dua sensor tersebut. Filter mengganti 88 titik dengan $\rho=0{,}33$. Akurasi $k$-NN 50,0\% dan
+LDA 61,1\%. Wortel segar dikenali 100\%, sedangkan paprika setengah segar 0\%. Jumlah kelas yang
+banyak, rekaman yang sedikit per kelas, dan cuplikan 1 bacaan/menit membatasi kinerja.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{fruit_sinyal.png}
+\caption{Buah \& sayur, rekaman orange4\_Ripe: MQ135 dan TGS2602, asli dan terfilter.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fruit_pca.png}
+\caption{Buah \& sayur: PCA fitur 144 rekaman per item--kondisi.}
+\end{figure}
+
+% ======================================================================= 5
+\section{Pembahasan}
+\subsection{Pengaruh filter terhadap klasifikasi}
+\begin{table}[H]
+\centering
+\caption{Silhouette dan akurasi $k$-NN untuk fitur dari sinyal mentah dan setelah Butterworth.}
+\label{tab:banding}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Mentah} & \multicolumn{2}{c}{Butterworth}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Dataset & Silhouette & Akurasi (\%) & Silhouette & Akurasi (\%)\\
+\midrule
+Daging babi     & 0,105      & 87,6 & 0,116      & 86,0\\
+Daging sapi     & 0,025      & 77,0 & 0,008      & 74,1\\
+Kimia kalibrasi & $-0{,}019$ & 85,0 & $-0{,}027$ & 84,2\\
+Bahan peledak   & $-0{,}007$ & 61,2 & $-0{,}008$ & 62,4\\
+NH$_3$/H$_2$    & $-0{,}332$ & 0,6  & $-0{,}335$ & 0,0\\
+Staircase OB    & 0,046      & 61,6 & 0,001      & 47,5\\
+\bottomrule
+\end{tabular}
+\end{table}
+Filter hampir tidak mengubah akurasi pada sebagian besar dataset karena fitur yang dipakai
+(puncak, luas, rata-rata) sudah tahan terhadap derau. Pengecualiannya adalah staircase OB, yang
+informasinya berada pada perubahan cepat antar-tingkat suhu sehingga ikut teredam oleh filter
+lolos-rendah.
+
+\subsection{Pengaruh struktur data}
+\begin{itemize}
+  \item \textbf{Segmentasi mencegah kebocoran antar-kondisi.} Data NH$_3$/H$_2$ dan daging sapi
+        dipotong per komposisi atau sesi sehingga filter tidak mencampur dua kondisi.
+  \item \textbf{Label harus sesuai tugas.} NH$_3$/H$_2$ gagal sebagai klasifikasi 35 kelas tetapi
+        cukup baik sebagai regresi konsentrasi.
+  \item \textbf{Kelas bertahap sulit dipisahkan.} Kelas tengah (S050 pada daging babi, kelas 3
+        pada daging sapi) paling sering salah.
+  \item \textbf{LDA umumnya lebih baik dari $k$-NN} pada dataset berdimensi tinggi (kalibrasi,
+        OB), karena memanfaatkan struktur kovarians antar-fitur.
+\end{itemize}
+
+\subsection{Keterbatasan}
+\begin{itemize}
+  \item Rasio $\rho$ hanya ukuran kehalusan, bukan SNR; kualitas pembersihan tetap perlu dinilai
+        secara visual dan melalui performa model.
+  \item Ambang Hampel $t=3$ tanpa batas bawah MAD menandai banyak titik pada data yang sangat
+        halus atau terkuantisasi (kalibrasi 4,29\%, daging sapi 2,89\%). Sebagian titik tersebut
+        mungkin bukan artefak.
+  \item Fitur yang dipakai bersifat statis; fitur transien atau frekuensi belum dicoba untuk
+        dataset bahan peledak.
+  \item Parameter filter ($f_c=f_s/10$, orde 2) dipilih secara heuristik dan belum dioptimasi per
+        dataset.
+\end{itemize}
+
+% ======================================================================= 6
+\section{Kesimpulan}
+\begin{enumerate}
+  \item Delapan datasheet e-nose berhasil diseragamkan dan diolah dengan rantai Hampel +
+        Butterworth fasa nol tanpa mengubah label maupun panjang rekaman. Sebanyak
+        1\,036\,261 titik spike diganti.
+  \item Tingkat penghalusan bergantung pada karakter data, dari $\rho=0{,}75$ untuk NH$_3$/H$_2$
+        yang sudah bersih hingga $\rho=0{,}17$ untuk daging sapi yang sangat berderau.
+  \item Implementasi Rust identik dengan Python/SciPy hingga galat pembulatan
+        (selisih relatif $\leq 5\times10^{-13}$) dan jumlah spike sama persis di kedelapan dataset.
+  \item Fitur amplitudo sederhana cukup untuk mengenali bahan kimia kalibrasi (LDA 93,8\%) dan
+        kadar daging babi (LDA 91,4\%), tetapi belum cukup untuk bahan peledak (55--61\%).
+  \item Filter lolos-rendah perlu dipilih per dataset; pada staircase OB filter menurunkan
+        akurasi dari 61,6\% menjadi 47,5\%.
+  \item Langkah lanjutan yang disarankan adalah mengoptimasi $f_c$ dan ambang Hampel terhadap
+        akurasi, serta menambahkan fitur transien dan spektral.
+\end{enumerate}
+
+% ======================================================================= LAMPIRAN
+\appendix
+\section{Menjalankan Dasbor}
+\begin{lstlisting}[language=bash,numbers=none]
+pip install -r requirements.txt
+streamlit run app.py
+\end{lstlisting}
+Hasil per rekaman maupun seluruh dataset (ZIP berisi CSV terfilter, \texttt{parameter.txt},
+dan \texttt{index.csv}) dapat diunduh dari menu \textit{4 · Filter Digital}; tabel fitur dari menu
+\textit{5 · Fitur, PCA \& Klasifikasi}.
+
+\section{Kode Inti Pemrosesan}
+\begin{lstlisting}[caption={Filter Hampel, filter digital, dan ekstraksi fitur pada \texttt{app.py}.}]
+def hampel(x, k=3, t=3.0):
+    y = x.copy()
+    n = len(x)
+    flags = np.zeros(n, bool)
+    for i in range(n):
+        w = x[max(0, i - k): i + k + 1]
+        med = np.median(w)
+        mad = 1.4826 * np.median(np.abs(w - med))
+        if mad > 0 and abs(x[i] - med) > t * mad:
+            y[i] = med
+            flags[i] = True
+    return y, flags
+
+
+def apply_filter(x, kind, fs, fc, order, numtaps, zero_phase):
+    if kind == "Tanpa filter":
+        return x
+    if kind == "Moving Average":
+        return moving_average(x, max(1, numtaps))
+    if kind == "Median":
+        k = numtaps if numtaps % 2 else numtaps + 1
+        return signal.medfilt(x, k)
+    if kind == "FIR (jendela Hamming)":
+        b = signal.firwin(numtaps, fc, fs=fs, window="hamming")
+        return signal.filtfilt(b, [1.0], x) if zero_phase else signal.lfilter(b, [1.0], x)
+    if kind == "IIR Butterworth":
+        b, a = signal.butter(order, fc, fs=fs)
+        return signal.filtfilt(b, a, x) if zero_phase else signal.lfilter(b, a, x)
+    return x
+
+
+def extract_features(df, fs, SENSORS):
+    feats = {}
+    for c in SENSORS:
+        x = df[c].to_numpy(float)
+        b = x[: max(3, len(x) // 10)].mean()
+        feats[f"{c}_max"] = x.max()
+        feats[f"{c}_dR"] = x.max() - b
+        feats[f"{c}_rel"] = (x.max() - b) / (abs(b) + 1e-9)
+        feats[f"{c}_area"] = np.trapezoid(x - b, dx=1 / fs)
+        feats[f"{c}_slope"] = np.max(np.diff(x)) * fs if len(x) > 1 else 0
+        feats[f"{c}_mean"] = x.mean()
+    return feats
+\end{lstlisting}
+
+
+\section{Kode Sumber Rust}
+\begin{lstlisting}[language=Rust,caption={Inti pemrosesan \texttt{sps\_rust/src/lib.rs}.}]
+//! Inti pemrosesan sinyal e-nose (setara app.py):
+//! Hampel (k, t) -> Butterworth orde-2 lolos-rendah fasa nol (filtfilt) -> ekstraksi fitur.
+
+const K_MAD: f64 = 1.4826;
+
+/// Median dari salinan slice.
+pub fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = s.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    if n % 2 == 1 { s[n / 2] } else { 0.5 * (s[n / 2 - 1] + s[n / 2]) }
+}
+
+/// Filter Hampel: jendela [i-k, i+k] dipotong di tepi. Sampel dengan
+/// |x - median| > t * 1.4826 * MAD diganti median. Mengembalikan (y, indeks spike).
+pub fn hampel(x: &[f64], k: usize, t: f64) -> (Vec<f64>, Vec<usize>) {
+    let n = x.len();
+    let mut y = x.to_vec();
+    let mut idx = Vec::new();
+    for i in 0..n {
+        let w = &x[i.saturating_sub(k)..(i + k + 1).min(n)];
+        let med = median(w);
+        let dev: Vec<f64> = w.iter().map(|v| (v - med).abs()).collect();
+        let mad = K_MAD * median(&dev);
+        if mad > 0.0 && (x[i] - med).abs() > t * mad {
+            y[i] = med;
+            idx.push(i);
+        }
+    }
+    (y, idx)
+}
+
+/// Koefisien Butterworth orde-2 lolos-rendah (transformasi bilinear dengan prewarping),
+/// identik dengan scipy.signal.butter(2, fc, fs=fs). Mengembalikan (b[3], a[3]).
+pub fn butter2_lowpass(fc: f64, fs: f64) -> ([f64; 3], [f64; 3]) {
+    let k = (std::f64::consts::PI * fc / fs).tan();
+    let s2 = std::f64::consts::SQRT_2;
+    let norm = 1.0 / (1.0 + s2 * k + k * k);
+    let b0 = k * k * norm;
+    ([b0, 2.0 * b0, b0], [1.0, 2.0 * (k * k - 1.0) * norm, (1.0 - s2 * k + k * k) * norm])
+}
+
+/// Filter IIR bentuk direct-form II transposed dengan keadaan awal z.
+fn lfilter2(b: &[f64; 3], a: &[f64; 3], x: &[f64], mut z: [f64; 2]) -> Vec<f64> {
+    x.iter()
+        .map(|&xi| {
+            let yi = b[0] * xi + z[0];
+            z[0] = b[1] * xi + z[1] - a[1] * yi;
+            z[1] = b[2] * xi - a[2] * yi;
+            yi
+        })
+        .collect()
+}
+
+/// Keadaan awal steady-state untuk masukan satuan (setara scipy.signal.lfilter_zi).
+fn lfilter_zi2(b: &[f64; 3], a: &[f64; 3]) -> [f64; 2] {
+    let b0 = b[1] - a[1] * b[0];
+    let b1 = b[2] - a[2] * b[0];
+    let z0 = (b0 + b1) / (1.0 + a[1] + a[2]);
+    [z0, b1 - a[2] * z0]
+}
+
+/// Filter fasa nol maju-mundur dengan perpanjangan ganjil padlen = 9
+/// (setara scipy.signal.filtfilt(b, a, x) untuk filter orde-2).
+pub fn filtfilt2(b: &[f64; 3], a: &[f64; 3], x: &[f64]) -> Vec<f64> {
+    let n = x.len();
+    let pad = 9usize;
+    assert!(n > pad, "sinyal harus lebih panjang dari padlen = 9");
+    let mut ext = Vec::with_capacity(n + 2 * pad);
+    for i in (1..=pad).rev() {
+        ext.push(2.0 * x[0] - x[i]);
+    }
+    ext.extend_from_slice(x);
+    for i in 1..=pad {
+        ext.push(2.0 * x[n - 1] - x[n - 1 - i]);
+    }
+    let zi = lfilter_zi2(b, a);
+    let f = lfilter2(b, a, &ext, [zi[0] * ext[0], zi[1] * ext[0]]);
+    let mut r: Vec<f64> = f.into_iter().rev().collect();
+    let r0 = r[0];
+    r = lfilter2(b, a, &r, [zi[0] * r0, zi[1] * r0]);
+    r.reverse();
+    r[pad..pad + n].to_vec()
+}
+
+/// Rantai lengkap satu kanal: Hampel(k=3, t=3) lalu Butterworth orde-2 fc = fs/10 bila N > 15.
+pub fn process_channel(x: &[f64], fs: f64) -> (Vec<f64>, Vec<usize>) {
+    let (h, spikes) = hampel(x, 3, 3.0);
+    if h.len() > 15 {
+        let (b, a) = butter2_lowpass(fs / 10.0, fs);
+        (filtfilt2(&b, &a, &h), spikes)
+    } else {
+        (h, spikes)
+    }
+}
+
+/// Enam fitur per kanal: [max, dR, rel, area, slope, mean]; baseline = rata-rata 10% awal.
+pub fn features(x: &[f64], fs: f64) -> [f64; 6] {
+    let n = x.len();
+    let nb = (n / 10).max(3).min(n);
+    let b = x[..nb].iter().sum::<f64>() / nb as f64;
+    let mx = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let area = x.windows(2).map(|w| 0.5 * ((w[0] - b) + (w[1] - b))).sum::<f64>() / fs;
+    let slope = x.windows(2).map(|w| w[1] - w[0]).fold(f64::NEG_INFINITY, f64::max) * fs;
+    let mean = x.iter().sum::<f64>() / n as f64;
+    [mx, mx - b, (mx - b) / (b.abs() + 1e-9), area, if n > 1 { slope } else { 0.0 }, mean]
+}
+
+/// Rasio roughness: std(diff(y)) / std(diff(x)).
+pub fn roughness(x: &[f64]) -> f64 {
+    let d: Vec<f64> = x.windows(2).map(|w| w[1] - w[0]).collect();
+    let m = d.iter().sum::<f64>() / d.len() as f64;
+    (d.iter().map(|v| (v - m).powi(2)).sum::<f64>() / d.len() as f64).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hampel_hapus_spike() {
+        let mut x = vec![1.0, 1.1, 0.9, 1.0, 1.05, 0.95, 1.0];
+        x[3] = 50.0;
+        let (y, idx) = hampel(&x, 3, 3.0);
+        assert_eq!(idx, vec![3]);
+        assert!((y[3] - 1.0).abs() < 0.11);
+    }
+    #[test]
+    fn butter_dc_gain_satu() {
+        let (b, a) = butter2_lowpass(0.1, 1.0);
+        let g = (b[0] + b[1] + b[2]) / (a[0] + a[1] + a[2]);
+        assert!((g - 1.0).abs() < 1e-12);
+    }
+    #[test]
+    fn filtfilt_sinyal_konstan_tetap() {
+        let (b, a) = butter2_lowpass(0.1, 1.0);
+        let y = filtfilt2(&b, &a, &vec![3.5; 40]);
+        assert!(y.iter().all(|v| (v - 3.5).abs() < 1e-9));
+    }
+}
+\end{lstlisting}
+\begin{lstlisting}[language=Rust,caption={CLI \texttt{sps\_rust/src/main.rs}.}]
+//! CLI: sps_enose <masukan.csv> <fs> <keluaran.csv>
+//! Masukan: CSV dengan satu baris header, semua kolom numerik (satu kolom = satu sensor).
+//! Keluaran: CSV terfilter; fitur dan jumlah spike dicetak ke stdout.
+use sps_enose::*;
+use std::{env, fs};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 4 {
+        eprintln!("pemakaian: sps_enose <masukan.csv> <fs> <keluaran.csv>");
+        std::process::exit(1);
+    }
+    let fs_hz: f64 = args[2].parse().expect("fs harus angka");
+    let text = fs::read_to_string(&args[1]).expect("gagal membaca masukan");
+    let mut lines = text.lines();
+    let header: Vec<String> = lines.next().unwrap().split(',').map(|s| s.trim().to_string()).collect();
+    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); header.len()];
+    for ln in lines.filter(|l| !l.trim().is_empty()) {
+        for (j, v) in ln.split(',').enumerate() {
+            cols[j].push(v.trim().parse().unwrap_or(f64::NAN));
+        }
+    }
+    let mut out = Vec::new();
+    println!("kanal,spike,rho,max,dR,rel,area,slope,mean");
+    for (name, x) in header.iter().zip(&cols) {
+        let (y, sp) = process_channel(x, fs_hz);
+        let f = features(x, fs_hz);
+        let rho = roughness(&y) / roughness(x);
+        println!("{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                 name, sp.len(), rho, f[0], f[1], f[2], f[3], f[4], f[5]);
+        out.push(y);
+    }
+    let mut s = header.join(",") + "\n";
+    for i in 0..cols[0].len() {
+        let row: Vec<String> = out.iter().map(|c| format!("{:.12e}", c[i])).collect();
+        s += &(row.join(",") + "\n");
+    }
+    fs::write(&args[3], s).expect("gagal menulis keluaran");
+}
+\end{lstlisting}
+
+\section{Kode Sumber C}
+\begin{lstlisting}[language=C,caption={Header \texttt{sps\_c/sps\_enose.h}.}]
+/* Inti pemrosesan sinyal e-nose (setara app.py dan sps_rust):
+ * Hampel (k, t) -> Butterworth orde-2 lolos-rendah fasa nol (filtfilt) -> ekstraksi fitur. */
+#ifndef SPS_ENOSE_H
+#define SPS_ENOSE_H
+#include <stddef.h>
+
+size_t hampel(const double *x, size_t n, size_t k, double t, double *y, int *flags);
+void butter2_lowpass(double fc, double fs, double b[3], double a[3]);
+int filtfilt2(const double b[3], const double a[3], const double *x, size_t n, double *y);
+size_t process_channel(const double *x, size_t n, double fs, double *y);
+void features(const double *x, size_t n, double fs, double f[6]);
+double roughness(const double *x, size_t n);
+
+#endif
+\end{lstlisting}
+\begin{lstlisting}[language=C,caption={Inti pemrosesan \texttt{sps\_c/sps\_enose.c}.}]
+#include "sps_enose.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define K_MAD 1.4826
+#define PADLEN 9
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static int cmp_d(const void *a, const void *b) {
+    double d = *(const double *)a - *(const double *)b;
+    return (d > 0) - (d < 0);
+}
+
+/* Median dari n nilai (buf boleh diubah urutannya). */
+static double median_inplace(double *buf, size_t n) {
+    qsort(buf, n, sizeof(double), cmp_d);
+    return (n % 2) ? buf[n / 2] : 0.5 * (buf[n / 2 - 1] + buf[n / 2]);
+}
+
+/* Filter Hampel: jendela [i-k, i+k] dipotong di tepi. Sampel dengan
+ * |x - median| > t * 1.4826 * MAD diganti median. Mengembalikan jumlah spike. */
+size_t hampel(const double *x, size_t n, size_t k, double t, double *y, int *flags) {
+    double *w = malloc((2 * k + 1) * sizeof(double));
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        size_t lo = i > k ? i - k : 0, hi = (i + k + 1 < n) ? i + k + 1 : n, m = hi - lo;
+        memcpy(w, x + lo, m * sizeof(double));
+        double med = median_inplace(w, m);
+        for (size_t j = 0; j < m; j++) w[j] = fabs(x[lo + j] - med);
+        double mad = K_MAD * median_inplace(w, m);
+        int spike = mad > 0 && fabs(x[i] - med) > t * mad;
+        y[i] = spike ? med : x[i];
+        if (flags) flags[i] = spike;
+        count += spike;
+    }
+    free(w);
+    return count;
+}
+
+/* Butterworth orde-2 lolos-rendah (bilinear + prewarping), identik scipy.signal.butter(2, fc, fs=fs). */
+void butter2_lowpass(double fc, double fs, double b[3], double a[3]) {
+    double k = tan(M_PI * fc / fs), s2 = sqrt(2.0);
+    double norm = 1.0 / (1.0 + s2 * k + k * k);
+    b[0] = k * k * norm; b[1] = 2.0 * b[0]; b[2] = b[0];
+    a[0] = 1.0; a[1] = 2.0 * (k * k - 1.0) * norm; a[2] = (1.0 - s2 * k + k * k) * norm;
+}
+
+/* IIR direct-form II transposed dengan keadaan awal z0, z1. */
+static void lfilter2(const double b[3], const double a[3], const double *x, size_t n,
+                     double *y, double z0, double z1) {
+    for (size_t i = 0; i < n; i++) {
+        double xi = x[i], yi = b[0] * xi + z0;
+        z0 = b[1] * xi + z1 - a[1] * yi;
+        z1 = b[2] * xi - a[2] * yi;
+        y[i] = yi;
+    }
+}
+
+/* Filter fasa nol maju-mundur, perpanjangan ganjil padlen = 9 (setara scipy.signal.filtfilt).
+ * Mengembalikan 0 bila sukses, -1 bila n <= padlen. */
+int filtfilt2(const double b[3], const double a[3], const double *x, size_t n, double *y) {
+    if (n <= PADLEN) return -1;
+    size_t m = n + 2 * PADLEN;
+    double *e = malloc(m * sizeof(double)), *f = malloc(m * sizeof(double));
+    for (size_t i = 0; i < PADLEN; i++) {
+        e[i] = 2.0 * x[0] - x[PADLEN - i];
+        e[PADLEN + n + i] = 2.0 * x[n - 1] - x[n - 2 - i];
+    }
+    memcpy(e + PADLEN, x, n * sizeof(double));
+    /* keadaan awal steady-state (setara scipy.signal.lfilter_zi) */
+    double B0 = b[1] - a[1] * b[0], B1 = b[2] - a[2] * b[0];
+    double zi0 = (B0 + B1) / (1.0 + a[1] + a[2]), zi1 = B1 - a[2] * zi0;
+    lfilter2(b, a, e, m, f, zi0 * e[0], zi1 * e[0]);
+    for (size_t i = 0; i < m; i++) e[i] = f[m - 1 - i];          /* balik */
+    lfilter2(b, a, e, m, f, zi0 * e[0], zi1 * e[0]);
+    for (size_t i = 0; i < n; i++) y[i] = f[m - 1 - PADLEN - i];  /* balik + potong */
+    free(e); free(f);
+    return 0;
+}
+
+/* Rantai satu kanal: Hampel(k=3, t=3) lalu Butterworth orde-2 fc = fs/10 bila N > 15. */
+size_t process_channel(const double *x, size_t n, double fs, double *y) {
+    double *h = malloc(n * sizeof(double));
+    size_t sp = hampel(x, n, 3, 3.0, h, NULL);
+    if (n > 15) {
+        double b[3], a[3];
+        butter2_lowpass(fs / 10.0, fs, b, a);
+        filtfilt2(b, a, h, n, y);
+    } else {
+        memcpy(y, h, n * sizeof(double));
+    }
+    free(h);
+    return sp;
+}
+
+/* Enam fitur: [max, dR, rel, area, slope, mean]; baseline = rata-rata 10% awal (min 3). */
+void features(const double *x, size_t n, double fs, double f[6]) {
+    size_t nb = n / 10 > 3 ? n / 10 : 3;
+    if (nb > n) nb = n;
+    double b = 0, mx = -INFINITY, area = 0, slope = -INFINITY, sum = 0;
+    for (size_t i = 0; i < nb; i++) b += x[i];
+    b /= nb;
+    for (size_t i = 0; i < n; i++) {
+        sum += x[i];
+        if (x[i] > mx) mx = x[i];
+        if (i) {
+            area += 0.5 * ((x[i - 1] - b) + (x[i] - b));
+            if (x[i] - x[i - 1] > slope) slope = x[i] - x[i - 1];
+        }
+    }
+    f[0] = mx; f[1] = mx - b; f[2] = (mx - b) / (fabs(b) + 1e-9);
+    f[3] = area / fs; f[4] = n > 1 ? slope * fs : 0; f[5] = sum / n;
+}
+
+/* Simpangan baku beda-sampel (ddof = 0). */
+double roughness(const double *x, size_t n) {
+    double m = 0, s = 0;
+    for (size_t i = 1; i < n; i++) m += x[i] - x[i - 1];
+    m /= (n - 1);
+    for (size_t i = 1; i < n; i++) { double d = x[i] - x[i - 1] - m; s += d * d; }
+    return sqrt(s / (n - 1));
+}
+\end{lstlisting}
+\begin{lstlisting}[language=C,caption={CLI \texttt{sps\_c/main.c}.}]
+/* CLI: sps_enose <masukan.csv> <fs> <keluaran.csv>
+ * Masukan: CSV satu baris header, semua kolom numerik. Fitur dicetak ke stdout. */
+#include "sps_enose.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAXCOL 128
+#define MAXLINE 65536
+
+int main(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "pemakaian: sps_enose <masukan.csv> <fs> <keluaran.csv>\n"); return 1; }
+    double fs = atof(argv[2]);
+    FILE *fp = fopen(argv[1], "r");
+    if (!fp) { perror("masukan"); return 1; }
+    static char line[MAXLINE];
+    char *names[MAXCOL]; size_t nc = 0, n = 0, cap = 1024;
+    if (!fgets(line, MAXLINE, fp)) return 1;
+    for (char *tok = strtok(line, ",\r\n"); tok && nc < MAXCOL; tok = strtok(NULL, ",\r\n"))
+        names[nc++] = strdup(tok);
+    double *col[MAXCOL];
+    for (size_t j = 0; j < nc; j++) col[j] = malloc(cap * sizeof(double));
+    while (fgets(line, MAXLINE, fp)) {
+        if (line[0] == '\n' || line[0] == '\r') continue;
+        if (n == cap) { cap *= 2; for (size_t j = 0; j < nc; j++) col[j] = realloc(col[j], cap * sizeof(double)); }
+        char *p = line;
+        for (size_t j = 0; j < nc; j++) { col[j][n] = strtod(p, &p); if (*p == ',') p++; }
+        n++;
+    }
+    fclose(fp);
+    double *out[MAXCOL];
+    printf("kanal,spike,rho,max,dR,rel,area,slope,mean\n");
+    for (size_t j = 0; j < nc; j++) {
+        double f[6];
+        out[j] = malloc(n * sizeof(double));
+        size_t sp = process_channel(col[j], n, fs, out[j]);
+        features(col[j], n, fs, f);
+        printf("%s,%zu,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", names[j], sp,
+               roughness(out[j], n) / roughness(col[j], n), f[0], f[1], f[2], f[3], f[4], f[5]);
+    }
+    FILE *fo = fopen(argv[3], "w");
+    for (size_t j = 0; j < nc; j++) fprintf(fo, "%s%s", names[j], j + 1 < nc ? "," : "\n");
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < nc; j++) fprintf(fo, "%.12e%s", out[j][i], j + 1 < nc ? "," : "\n");
+    fclose(fo);
+    return 0;
+}
+\end{lstlisting}
+
+\end{document}

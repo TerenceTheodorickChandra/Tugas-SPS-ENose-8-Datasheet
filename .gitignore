@@ -1,0 +1,25 @@
+# Arsip dataset mentah (sudah diekstrak ke datasets/)
+data/
+
+# Python
+__pycache__/
+*.pyc
+
+# Rust / C build
+sps_rust/target/
+sps_c/*.exe
+sps_c/*.o
+
+# LaTeX sementara
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+laporan/laporan_overleaf.zip
+
+# Teks ekstraksi modul kuliah (bukan karya sendiri)
+m.txt
+s.txt
